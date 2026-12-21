@@ -26,7 +26,7 @@
   <p class="soft" id="buildLine"></p>
 </div>
 <script>
-window.GeoVersion = {"number":"public page","commit":"abbe1e2","test":false};
+window.GeoVersion = {"number":"public page","commit":"367f37a","test":false};
 window.GeoVersion.words = function () {
   const v = window.GeoVersion;
   return 'Version ' + v.number + (v.commit ? ' (' + v.commit + ')' : '');
@@ -37,7 +37,7 @@ window.GeoVersion.words = function () {
 (function (root) {
   'use strict';
 
-  const TRIAL = 3; // the number of the trial; it goes up when the method changes, so results can be compared
+  const TRIAL = 4; // the number of the trial; it goes up when the method changes, so results can be compared
   const MODEL = 'MediaPipe Face Mesh 0.4.1633559619';
   const MODEL_BASE = 'vendor/gaze/mediapipe-face-mesh/';
 
@@ -218,21 +218,20 @@ window.GeoVersion.words = function () {
     if (!plain) return { ok: false, why: 'The calibration has no answer.' };
     const head = headAnswer(turns);
     const nearOk = !!nears && nears.length >= 20 && spreadOf(nears.map((l) => l.f[SIZE])) / meanOf(nears.map((l) => l.f[SIZE])) > NEAR_LEAST;
-    const m = base();
-    m.K = head.K; m.scaled = true; m.pivot = nearOk;
-    const full = fitOne(nearOk ? looks.concat(nears) : looks, m) || plain;
     const ways = {};
     const way = (name, change, withNears) => { const v = base(); change(v); const got = fitOne(withNears ? looks.concat(nears) : looks, v); if (got) ways[name] = got; };
-    way('head', (v) => { v.K = head.K; });
-    way('near', (v) => { v.scaled = true; v.pivot = nearOk; }, nearOk);
+    const headOk = head.yaw || head.pitch;
+    way('scaled', (v) => { v.scaled = true; });
+    if (headOk) way('head', (v) => { v.K = head.K; });
+    if (nearOk) way('near', (v) => { v.scaled = true; v.pivot = true; }, true);
+    if (headOk || nearOk) way('both', (v) => { v.K = head.K; v.scaled = true; v.pivot = nearOk; }, nearOk);
     way('free', (v) => { v.free = true; });
     way('iris', (v) => { v.use = [0, 1, 2, 3]; });
     way('lids', (v) => { v.use = [0, 1, 4, 5]; });
-    const lift = (a, b, most) => Math.max(1, Math.min(most, 1 / Math.sqrt(Math.max(0.05, a) * Math.max(0.05, b))));
-    ways.flat = Object.assign({}, full);
-    ways.loo = Object.assign({}, full, { stretch: [lift(full.reachX, full.reachX, 3), lift(full.reachY, full.reachY, 3)] });
-    full.stretch = [lift(full.reachX, full.ownReachX, 2.5), lift(full.reachY, full.ownReachY, 2.5)];
-    return { ok: true, check: full.check, model: full, plain: plain, ways: ways, signal: signals(looks), steps: { turn: head.yaw, nod: head.pitch, near: full !== plain && nearOk } };
+    const lift = (reach, most, power) => Math.max(1, Math.min(most, Math.pow(1 / Math.max(0.05, reach), power)));
+    ways.half = Object.assign({}, plain, { stretch: [lift(plain.reachX, 2, 0.5), lift(plain.reachY, 2, 0.5)] });
+    ways.loo = Object.assign({}, plain, { stretch: [lift(plain.reachX, 3, 1), lift(plain.reachY, 3, 1)] });
+    return { ok: true, check: plain.check, model: plain, plain: plain, ways: ways, signal: signals(looks), steps: { turn: head.yaw, nod: head.pitch, near: nearOk } };
   }
 
   function signals(looks) {
@@ -344,9 +343,10 @@ window.GeoVersion.words = function () {
   let source = null, video = null, stream = null, timer = 0, busy = false;
   let rate = 15; // looks a second at the most
   let model = null; // the calibration; in memory only
-  let plain = null; // the same calibration without the head step and the near step, for the comparison
+  let plain = null; // the fit of the eyes alone; from trial 4 on it is the fit itself
   let ways = {}; // other ways to compute from the same calibration, for the comparison in a trial (see fit)
   const NO_ANCHOR = () => ({ on: false, main: [0, 0], plain: [0, 0], ways: {} });
+  const STEADY = 0.15; // looks at one dot are steady when half of them lie this near to their middle, as a share of the window
   let anchor = NO_ANCHOR();
   let steps = { turn: false, nod: false, near: false }; // the steps that the calibration used
   let fitted = { at: 0, w: 0, h: 0 }; // when and for which window the calibration was made
@@ -562,27 +562,26 @@ window.GeoVersion.words = function () {
         const checks = {};
         Object.keys(got.ways).forEach((name) => { checks[name] = got.ways[name].check; });
         const signal = got.signal ? Object.assign({}, got.signal, { eyesApart: Math.round(got.signal.eyesApart * (stats.camera.h || 0)) }) : null;
-        return { ok: true, check: got.check, checkX: got.model.checkX, checkY: got.model.checkY, reachX: got.model.reachX, reachY: got.model.reachY, ownReachX: got.model.ownReachX, ownReachY: got.model.ownReachY, stretch: got.model.stretch.slice(), plainCheck: got.plain.check, wayChecks: checks, signal: signal, looks: got.model.looks, dots: got.model.dots, steps: got.steps };
+        return { ok: true, check: got.check, checkX: got.model.checkX, checkY: got.model.checkY, reachX: got.model.reachX, reachY: got.model.reachY, ownReachX: got.model.ownReachX, ownReachY: got.model.ownReachY, plainCheck: got.plain.check, wayChecks: checks, signal: signal, looks: got.model.looks, dots: got.model.dots, steps: got.steps };
       },
       clear: function () { model = null; plain = null; ways = {}; anchor = NO_ANCHOR(); calib = { looks: [], turns: [], nears: [] }; out = []; tell(); }
     },
-    recentre: function (x, y, t0, t1) {
+    recentre: function (x, y, t0, t1, anyway) {
       if (!model) return { ok: false, why: 'there is no calibration' };
       const got = out.filter((o) => o.t >= t0 && o.t <= t1);
-      if (got.length < 8) return { ok: false, why: 'too few looks at the dot (' + got.length + ')' };
+      if (got.length < (anyway ? 4 : 8)) return { ok: false, why: 'too few looks at the dot (' + got.length + ')' };
       const tx = x / root.innerWidth, ty = y / root.innerHeight;
       const mid = (pick) => [median(got.map((o) => pick(o)[0])), median(got.map((o) => pick(o)[1]))];
       const m = mid((o) => [o.u, o.v]);
-      if (median(got.map((o) => Math.hypot(o.u - m[0], o.v - m[1]))) > 0.25) return { ok: false, why: 'the looks at the dot were not steady' };
-      if (Math.hypot(tx - m[0], ty - m[1]) > 0.6) return { ok: false, why: 'the looks were far from the dot' };
-      if (Math.hypot(tx - m[0], ty - m[1]) < 0.04) { anchor = NO_ANCHOR(); return { ok: true, small: true, x: 0, y: 0, looks: got.length }; }
-      const next = { on: true, main: [tx - m[0], ty - m[1]], plain: [0, 0], ways: {} };
-      const p = mid((o) => [o.plainU, o.plainV]);
-      next.plain = [tx - p[0], ty - p[1]];
+      const wobble = median(got.map((o) => Math.hypot(o.u - m[0], o.v - m[1])));
+      if (!anyway && wobble > STEADY) return { ok: false, why: 'the looks at the dot were not steady' };
+      if (Math.hypot(tx - m[0], ty - m[1]) > 0.5) return { ok: false, why: 'the looks were far from the dot' };
+      if (Math.hypot(tx - m[0], ty - m[1]) < 0.04) { anchor = NO_ANCHOR(); return { ok: true, small: true, steady: wobble <= STEADY, x: 0, y: 0, looks: got.length }; }
+      const next = { on: true, main: [tx - m[0], ty - m[1]], plain: [tx - m[0], ty - m[1]], ways: {} };
       Object.keys(ways).forEach((name) => { const w = mid((o) => (o.alt && o.alt[name]) || [o.u, o.v]); next.ways[name] = [tx - w[0], ty - w[1]]; });
       anchor = next;
       filterX.reset(); filterY.reset();
-      return { ok: true, x: anchor.main[0], y: anchor.main[1], looks: got.length };
+      return { ok: true, steady: wobble <= STEADY, x: anchor.main[0], y: anchor.main[1], looks: got.length };
     },
     uncentre: function () { anchor = NO_ANCHOR(); },
     looksBetween: function (t0, t1) {
@@ -633,20 +632,28 @@ window.GeoGazeTrial = (function () {
   const TURN_MS = 8000, NEAR_MS = 5000; // the head step (shake, then nod) and the near step (nearer, then farther)
   const LEAD_MS = 4000; // before the test the dot waits in the middle: time to take the hand away and to hear the hint
   const GRIP_MS = 1200, ANCHOR_MS = 1500; // after the hand is away: time to take the grip, then the looks for the re-centring
+  const STEADY_MOST = 8000; // the dot pulses at the most this long for steady looks; then the tracker takes the looks as they are
+  const CHOICES = 4; // the number of the choices; a device that kept the choices of a trial before starts with those of this one
   const NEAR_PX = 80; // a touch this near to the dot is a touch on the dot
   const EDGE = 56; // a dot stays this far from the sides of the window: a touch at the very side of a phone can be the "back" of the system
   const RATE = 20; // looks a second in the trial, at the most
 
   let box = null, page = null, field = null, dot = null, stopButton = null, wake = null;
   let view = '', run = 0, options = {}, opened = false;
-  let kept = { diagonal: '', mode: 'touch', steps: true, sound: true, texts: [] };
+  let kept = { diagonal: '', mode: 'touch', steps: false, sound: true, texts: [], v: CHOICES };
   let framePending = null; // the measure of the frame rate with no camera, while it runs
   let frameBefore = 0, last = null, lost = false, liveOff = null, previewTimer = 0, calibNote = null;
   let stage = '', waiting = false, cue = '', where = '', finger = null, liftedAt = 0, said = [], runSize = null;
   const STOP = { stop: true };
 
   function storage() { try { return window.localStorage; } catch (e) { return null; } }
-  function load() { const s = storage(); if (!s) return; try { const got = JSON.parse(s.getItem(KEY) || 'null'); if (got && typeof got === 'object') kept = Object.assign(kept, got); } catch (e) { /* nothing kept */ } if (!Array.isArray(kept.texts)) kept.texts = []; }
+  function load() {
+    const s = storage();
+    if (!s) return;
+    try { const got = JSON.parse(s.getItem(KEY) || 'null'); if (got && typeof got === 'object') kept = Object.assign(kept, got); } catch (e) { /* nothing kept */ }
+    if (!Array.isArray(kept.texts)) kept.texts = [];
+    if (kept.v !== CHOICES) { kept.steps = false; kept.v = CHOICES; }
+  }
   function save() { const s = storage(); if (!s) return; try { s.setItem(KEY, JSON.stringify(kept)); } catch (e) { /* the browser keeps nothing */ } }
 
   const CSS = [
@@ -840,25 +847,26 @@ window.GeoGazeTrial = (function () {
     const c = cm(m.meanPx, r);
     return 'mean error ' + percent(m.meanShare) + ' percent of the short side (' + Math.round(m.meanPx) + ' px' + (c ? ', ' + one(c) + ' cm' : '') + '); median ' + percent(m.medianShare) + ' percent; worst dot ' + percent(m.worstPx / m.short) + ' percent; across ' + Math.round(m.acrossPx) + ' px, down ' + Math.round(m.downPx) + ' px';
   }
-  const WAYS = { head: 'head step alone', near: 'near step alone', free: 'head numbers free', iris: 'iris alone', lids: 'lids for the height', flat: 'no stretch', loo: 'stretched by the check alone' };
+  const WAYS = { scaled: 'scaled by the distance', head: 'with the head step', near: 'with the near step', both: 'with both steps', free: 'head numbers free', iris: 'iris alone', lids: 'lids for the height', half: 'half stretched', loo: 'stretched by the check' };
 
   function resultText(r) {
     const out = [], m = r.full, p = r.pass, g = r.calib.signal;
-    const steps = [r.calib.steps.turn ? 'head turn used' : 'head turn not used', r.calib.steps.nod ? 'nod used' : 'nod not used', r.calib.steps.near ? 'near step used' : 'near step not used'];
+    const steps = r.calib.stepsOn ? [r.calib.steps.turn ? 'head turn usable' : 'head turn not usable', r.calib.steps.nod ? 'nod usable' : 'nod not usable', r.calib.steps.near ? 'near step usable' : 'near step not usable'] : ['head steps off'];
     const plus = (n) => (n >= 0 ? '+' : '-') + one(Math.abs(n));
+    const side = (m2) => percent(Math.abs(m2.shiftX)) + ' percent of the width to the ' + (m2.shiftX < 0 ? 'left' : 'right') + ', ' + percent(Math.abs(m2.shiftY)) + ' percent of the height ' + (m2.shiftY < 0 ? 'up' : 'down');
     out.push(TITLE + r.trial);
     out.push('Build: ' + r.version + '. Made on ' + r.at + '.');
     out.push(deviceLine(r.screen, r.diagonal));
     out.push(trackerWords({ camera: r.camera, source: r.source, looksASecond: r.looksASecond, msForOneLook: r.msForOneLook }, r.faceShare));
     out.push('Frame rate of the page: ' + (r.frameBefore ? Math.round(r.frameBefore) + ' before the camera' : 'not measured before the camera') + ', ' + Math.round(r.frameWith) + ' with the tracker' + (r.frameBefore ? ' (' + percent(r.frameWith / r.frameBefore) + ' percent)' : '') + '.');
-    out.push('Calibration: ' + (r.calib.mode === 'touch' ? 'touch and hold' : 'look only') + ', ' + r.calib.dots + ' dots, ' + r.calib.looks + ' looks used, ' + r.calib.dropped + ' dropped, ' + r.calib.again + ' dots done again, ' + Math.round(r.calib.seconds) + ' seconds; ' + steps.join(', ') + '; sound ' + (r.calib.sound ? (r.calib.voice ? 'on, with a voice' : 'on, tones only') : 'off') + '. Check of the fit: ' + percent(r.calib.check) + ' percent of the window (across ' + percent(r.calib.checkX) + ' percent of the width, down ' + percent(r.calib.checkY) + ' percent of the height; ' + percent(r.calib.plainCheck) + ' with the eyes alone). Reach in that check: ' + two(r.calib.reachX) + ' across, ' + two(r.calib.reachY) + ' down; on the dots that the fit saw: ' + two(r.calib.ownReachX) + ' across, ' + two(r.calib.ownReachY) + ' down. Stretch: ' + two(r.calib.stretch[0]) + ' across, ' + two(r.calib.stretch[1]) + ' down.');
+    out.push('Calibration: ' + (r.calib.mode === 'touch' ? 'touch and hold' : 'look only') + ', ' + r.calib.dots + ' dots, ' + r.calib.looks + ' looks used, ' + r.calib.dropped + ' dropped, ' + r.calib.again + ' dots done again, ' + Math.round(r.calib.seconds) + ' seconds; ' + steps.join(', ') + '; sound ' + (r.calib.sound ? (r.calib.voice ? 'on, with a voice' : 'on, tones only') : 'off') + '. Check of the fit: ' + percent(r.calib.check) + ' percent of the window (across ' + percent(r.calib.checkX) + ' percent of the width, down ' + percent(r.calib.checkY) + ' percent of the height). Reach in that check: ' + two(r.calib.reachX) + ' across, ' + two(r.calib.reachY) + ' down; on the dots that the fit saw: ' + two(r.calib.ownReachX) + ' across, ' + two(r.calib.ownReachY) + ' down. The fit is the eyes alone.');
     out.push('Test ' + r.testNumber + ', ' + one(r.minutesSince) + ' minutes after the calibration, look only, ' + m.seen + ' of ' + m.count + ' dots with looks: ' + measureLine(m, r) + '. Steadiness ' + percent(m.steadyShare) + ' percent.');
     out.push('Right third of the height: ' + m.rows + ' of ' + m.count + '. Right third of the width: ' + m.cols + ' of ' + m.count + '. Right ninth: ' + m.ninths + ' of ' + m.count + '.');
     if (m.seen) out.push('Shift of the looks against the dots: ' + percent(Math.abs(m.shiftX)) + ' percent of the width to the ' + (m.shiftX < 0 ? 'left' : 'right') + ', ' + percent(Math.abs(m.shiftY)) + ' percent of the height ' + (m.shiftY < 0 ? 'up' : 'down') + '. Reach: ' + two(m.reachX) + ' across, ' + two(m.reachY) + ' down (1.00 is right). Without the shift: right third of the height ' + m.rowsNoShift + ' of ' + m.count + ', of the width ' + m.colsNoShift + ' of ' + m.count + '.');
-    const side = (m2) => percent(Math.abs(m2.shiftX)) + ' percent of the width to the ' + (m2.shiftX < 0 ? 'left' : 'right') + ', ' + percent(Math.abs(m2.shiftY)) + ' percent of the height ' + (m2.shiftY < 0 ? 'up' : 'down');
-    out.push(r.anchor && r.anchor.ok && r.anchor.small ? 'At the start of the test the answer for the dot in the middle was within 4 percent of the dot (' + r.anchor.looks + ' looks), so no look was moved.' : r.anchor && r.anchor.ok ? 'Re-centred at the start of the test, on ' + r.anchor.looks + ' looks at the dot in the middle: each look was moved ' + percent(Math.abs(r.anchor.x)) + ' percent of the width to the ' + (r.anchor.x < 0 ? 'left' : 'right') + ' and ' + percent(Math.abs(r.anchor.y)) + ' percent of the height ' + (r.anchor.y < 0 ? 'up' : 'down') + '.' : 'Not re-centred at the start of the test: ' + ((r.anchor && r.anchor.why) || 'no answer') + '.');
+    const waited = r.anchor && r.anchor.waited ? ', after ' + one(r.anchor.waited) + ' more seconds for steady looks' : '';
+    const loose = r.anchor && r.anchor.ok && !r.anchor.steady ? ' The looks at the dot were not steady; the tracker took them as they were.' : '';
+    out.push(r.anchor && r.anchor.ok && r.anchor.small ? 'At the start of the test the answer for the dot in the middle was within 4 percent of the dot (' + r.anchor.looks + ' looks' + waited + '), so no look was moved.' + loose : r.anchor && r.anchor.ok ? 'Re-centred at the start of the test, on ' + r.anchor.looks + ' looks at the dot in the middle' + waited + ': each look was moved ' + percent(Math.abs(r.anchor.x)) + ' percent of the width to the ' + (r.anchor.x < 0 ? 'left' : 'right') + ' and ' + percent(Math.abs(r.anchor.y)) + ' percent of the height ' + (r.anchor.y < 0 ? 'up' : 'down') + '.' + loose : 'Not re-centred at the start of the test: ' + ((r.anchor && r.anchor.why) || 'no answer') + '.');
     if (r.raw && r.raw.seen) out.push('Without the re-centring, same looks: mean error ' + percent(r.raw.meanShare) + ' percent of the short side; thirds: height ' + r.raw.rows + ', width ' + r.raw.cols + ' of ' + r.raw.count + '; shift ' + side(r.raw) + '.');
-    out.push('With the eyes alone (no head step, no near step, no stretch), re-centred the same way, same looks: ' + measureLine(r.plain, r) + '. Thirds: height ' + r.plain.rows + ', width ' + r.plain.cols + ', ninth ' + r.plain.ninths + ' of ' + r.plain.count + '.');
     out.push('Pass mark (right third of the height for ' + core.PASS.rowsOfTen + ' of 10 dots; frame rate ' + percent(core.PASS.frameShare) + ' percent or more): ' + (p.all ? 'PASS' : 'NOT YET') + ' (dots ' + (p.dots ? 'yes' : 'no') + ', frame rate ' + (p.frameKnown ? (p.frame ? 'yes' : 'no') : 'not measured') + ').');
     out.push('FOR THE TUNING (numbers about the method and the picture; nothing that tells one face from another):');
     if (g) {
@@ -867,7 +875,8 @@ window.GeoGazeTrial = (function () {
     }
     if (r.calib.touch) out.push('The finger landed ' + Math.round(Math.abs(r.calib.touch.x)) + ' px to the ' + (r.calib.touch.x < 0 ? 'left' : 'right') + ' of the middle of a dot and ' + Math.round(Math.abs(r.calib.touch.y)) + ' px ' + (r.calib.touch.y < 0 ? 'above' : 'below') + ' it, on average. The place of the finger is the place that the calibration takes for the look.');
     if (r.head) out.push('Head in the test, against the calibration: turn ' + plus(r.head.turn) + ' degrees, tip ' + plus(r.head.tip) + ' degrees, distance ' + percent(r.head.distance) + ' percent; spread between the dots: turn ' + one(r.head.turnSpread) + ', tip ' + one(r.head.tipSpread) + ' degrees.');
-    if (r.ways && r.ways.length) out.push('Other ways to compute, same looks, each re-centred the same way (right thirds of the height, of the width, mean error in percent of the short side; then the check of the fit): ' + r.ways.map((w) => (WAYS[w.name] || w.name) + ' ' + w.rows + ', ' + w.cols + ', ' + percent(w.meanShare) + ' (' + percent(w.check) + ')').join('; ') + '.');
+    const wayLine = (w) => w.rows + ', ' + w.cols + ', ' + percent(w.meanShare) + ' (' + percent(w.check) + ') [' + w.rowsNoShift + ', ' + w.colsNoShift + '; ' + two(w.reachX) + ', ' + two(w.reachY) + ']';
+    if (r.ways && r.ways.length) out.push('Ways to compute, same looks, each re-centred the same way. For each: right thirds of the height, of the width, mean error in percent of the short side; the check of the fit; and in brackets the thirds of the height and of the width without the shift of that way, then its reach across and down. The fit, eyes alone: ' + wayLine(r.own) + '; ' + r.ways.map((w) => (WAYS[w.name] || w.name) + ' ' + wayLine(w)).join('; ') + '.');
     if (r.calib.w !== r.screen.w || r.calib.h !== r.screen.h) out.push('The window changed between the calibration and the test: from ' + r.calib.w + ' x ' + r.calib.h + ' to ' + r.screen.w + ' x ' + r.screen.h + '.');
     out.push('DOTS, as dot x,y > look x,y in percent of the window, then the error in percent of the short side:');
     m.dots.forEach((d) => out.push(percent(d.x) + ',' + percent(d.y) + ' > ' + (d.seen ? percent(d.lookX) + ',' + percent(d.lookY) + '  ' + percent(d.errorPx / m.short) : 'no looks')));
@@ -945,7 +954,7 @@ window.GeoGazeTrial = (function () {
     const stepsButton = button('', () => { kept.steps = !kept.steps; save(); stepsWords(); });
     const stepsWords = () => { stepsButton.textContent = 'Head steps: ' + (kept.steps ? 'on' : 'off'); stepsButton.setAttribute('aria-pressed', kept.steps ? 'true' : 'false'); };
     stepsWords();
-    kids.push(el('div', { class: 'row' }, [stepsButton, el('span', { class: 'soft', text: 'Two more steps after the dots. They keep the tracking exact when you move.' })]));
+    kids.push(el('div', { class: 'row' }, [stepsButton, el('span', { class: 'soft', text: 'Two more steps after the dots, with a moving head. The tracker does not use them; they only give numbers to compare. Leave them off unless you were asked.' })]));
     kids.push(el('h2', { text: 'Size of the screen (you can leave this empty)' }));
     const size = el('input', { type: 'number', inputmode: 'decimal', step: '0.1', min: '3', max: '40', 'aria-label': 'Size of the screen in inches, corner to corner', placeholder: 'inches' });
     size.value = kept.diagonal || '';
@@ -979,7 +988,7 @@ window.GeoGazeTrial = (function () {
       list.appendChild(line((touch ? '' : 'look ') + 'cue-y', 'Arrows above and below it: slowly nod, yes … yes.'));
       list.appendChild(line((touch ? '' : 'look ') + 'cue-near', 'Rings that grow: slowly bring the screen nearer, by about one hand. Rings that shrink: slowly move it back.'));
     }
-    list.appendChild(line('look wait', 'The dot turns full green and pulses: the test comes. ' + (touch ? 'Take your hand away, hold the device as you will hold it, and keep' : 'Keep') + ' your eyes on the pulsing dot. The tracker sets itself on it.'));
+    list.appendChild(line('look wait', 'The dot turns full green and pulses: the test comes. ' + (touch ? 'Take your hand away, hold the device as you will hold it, and keep' : 'Keep') + ' your eyes on the pulsing dot. It pulses until your looks are steady. The tracker sets itself on it.'));
     list.appendChild(line('look', 'Then the test: 10 dots, one at a time. Do not touch. Only look at each dot until it goes away.'));
     list.appendChild(line('again', 'An orange dot means: once more.'));
     kids.push(list);
@@ -1120,7 +1129,7 @@ window.GeoGazeTrial = (function () {
     where = 'the end of the calibration';
     const got = Gaze.calibration.finish();
     if (!got.ok) { note('The calibration did not work: ' + got.why); showCamera('The calibration did not work: ' + got.why + ' Check the picture of the camera, then try again.'); return false; }
-    calibNote = { mode: kept.mode, dots: got.dots, looks: got.looks, dropped: dropped, again: again, seconds: (now() - t0) / 1000, check: got.check, checkX: got.checkX, checkY: got.checkY, reachX: got.reachX, reachY: got.reachY, ownReachX: got.ownReachX, ownReachY: got.ownReachY, stretch: got.stretch, plainCheck: got.plainCheck, wayChecks: got.wayChecks || {}, signal: got.signal, steps: got.steps,
+    calibNote = { mode: kept.mode, dots: got.dots, looks: got.looks, dropped: dropped, again: again, seconds: (now() - t0) / 1000, check: got.check, checkX: got.checkX, checkY: got.checkY, reachX: got.reachX, reachY: got.reachY, ownReachX: got.ownReachX, ownReachY: got.ownReachY, stepsOn: !!kept.steps, plainCheck: got.plainCheck, wayChecks: got.wayChecks || {}, signal: got.signal, steps: got.steps,
       sound: !!kept.sound, voice: !!kept.sound && Sound.hasVoice(), touch: off.n ? { x: off.x / off.n, y: off.y / off.n } : null, w: window.innerWidth, h: window.innerHeight, tests: 0 };
     return true;
   }
@@ -1175,7 +1184,13 @@ window.GeoGazeTrial = (function () {
     await sleep(LEAD_MS, mine);
     if (finger) { hint('Take your hand away.'); for (let waited = 0; finger && waited < 4000; waited += 100) await sleep(100, mine); }
     while (now() - liftedAt < GRIP_MS + ANCHOR_MS) await sleep(100, mine);
-    const anchor = Gaze.recentre(middle.x, middle.y, now() - ANCHOR_MS, now());
+    let anchor = null;
+    for (let waited = 0; ; waited += 250) {
+      anchor = Gaze.recentre(middle.x, middle.y, now() - ANCHOR_MS, now(), waited >= STEADY_MOST);
+      anchor.waited = waited / 1000;
+      if (anchor.ok || waited >= STEADY_MOST) break;
+      await sleep(250, mine);
+    }
     stage = 'test';
     Sound.tone('change');
     hint('Now only look at each dot.');
@@ -1200,7 +1215,8 @@ window.GeoGazeTrial = (function () {
     const w = window.innerWidth, h = window.innerHeight;
     const measure = (pick) => core.measure(marks.map((mk) => ({ x: mk.x, y: mk.y, looks: mk.looks.map(pick) })), w, h);
     const full = measure((l) => ({ x: l.x, y: l.y })), plain = measure((l) => ({ x: l.plainX, y: l.plainY })), raw = measure((l) => ({ x: l.rawX, y: l.rawY }));
-    const ways = Object.keys(calibNote.wayChecks).map((name) => { const m = measure((l) => (l.alt && l.alt[name] ? { x: l.alt[name][0], y: l.alt[name][1] } : { x: l.x, y: l.y })); return { name: name, rows: m.rows, cols: m.cols, meanShare: m.meanShare, check: calibNote.wayChecks[name] }; });
+    const brief = (name, m, check) => ({ name: name, rows: m.rows, cols: m.cols, meanShare: m.meanShare, check: check, rowsNoShift: m.rowsNoShift, colsNoShift: m.colsNoShift, reachX: m.reachX, reachY: m.reachY });
+    const ways = Object.keys(calibNote.wayChecks).map((name) => brief(name, measure((l) => (l.alt && l.alt[name] ? { x: l.alt[name][0], y: l.alt[name][1] } : { x: l.x, y: l.y })), calibNote.wayChecks[name]));
     const heads = marks.map((mk) => mk.head).filter(Boolean);
     const headNote = heads.length >= 3 ? { turn: core.mean(heads.map((x) => x.turn)), tip: core.mean(heads.map((x) => x.tip)), distance: core.mean(heads.map((x) => x.distance)), turnSpread: spread(heads.map((x) => x.turn)), tipSpread: spread(heads.map((x) => x.tip)) } : null;
     calibNote.tests += 1;
@@ -1208,7 +1224,7 @@ window.GeoGazeTrial = (function () {
     last = { trial: Gaze.TRIAL, at: stamp(), version: buildWords(), device: deviceWords(), screen: screenNow(), diagonal: kept.diagonal,
       camera: state.camera, source: state.source, looksASecond: state.looksASecond, msForOneLook: state.msForOneLook, faceShare: faces > 0 ? (state.faces - before.faces) / faces : 0,
       frameBefore: frameBefore, frameWith: frameWith, calib: calibNote, testNumber: calibNote.tests, minutesSince: state.minutesSinceCalibration,
-      full: full, plain: plain, raw: raw, anchor: anchor, ways: ways, head: headNote, pass: core.passes(full, frameBefore, frameWith) };
+      full: full, plain: plain, raw: raw, anchor: anchor, own: brief('own', full, calibNote.check), ways: ways, head: headNote, pass: core.passes(full, frameBefore, frameWith) };
     last.text = resultText(last);
     keep(last.text);
     if (options.onResult) { try { options.onResult(last); } catch (e) { /* the trial goes on */ } }
@@ -1260,12 +1276,12 @@ window.GeoGazeTrial = (function () {
       tile(percent(m.meanShare) + '%', 'mean error, of the short side' + (c ? ' (' + one(c) + ' cm)' : '')),
       tile(Math.round(r.frameWith) + (r.frameBefore ? ' of ' + Math.round(r.frameBefore) : ''), 'frames a second with the tracker'),
       tile(one(r.looksASecond), 'looks a second'),
-      tile(percent(r.plain.meanShare) + '%', 'mean error with the eyes alone')
+      tile(percent(r.raw.meanShare) + '%', 'mean error without the re-centring')
     ]));
     kids.push(el('p', { class: 'soft', text: 'Each ring is a dot of the test. The line goes to the place that the tracker gave. Green: the right third of the height. The dashed lines cut the window into thirds.' }));
     kids.push(plot(r));
-    if (r.calib.mode && (s.turn || s.nod || s.near || kept.steps)) kids.push(el('p', { class: 'soft', text: 'Steps of the calibration: the head turn was ' + (s.turn ? 'used' : 'not used') + ', the nod was ' + (s.nod ? 'used' : 'not used') + ', the near step was ' + (s.near ? 'used' : 'not used') + '. A step is not used when the movement was too small or the eyes left the dot.' }));
-    kids.push(el('p', { class: 'soft', text: r.anchor && r.anchor.ok && r.anchor.small ? 'Before the test the tracker was on the pulsing dot already, so it moved no look.' : r.anchor && r.anchor.ok ? 'The tracker set itself on the pulsing dot before the test: it moved each look ' + percent(Math.abs(r.anchor.x)) + ' percent of the width to the ' + (r.anchor.x < 0 ? 'left' : 'right') + ' and ' + percent(Math.abs(r.anchor.y)) + ' percent of the height ' + (r.anchor.y < 0 ? 'up' : 'down') + '. Without that, ' + r.raw.rows + ' of ' + r.raw.count + ' dots were in the right third of the height.' : 'The tracker could not set itself on the pulsing dot before the test: ' + ((r.anchor && r.anchor.why) || 'no answer') + '. Keep your eyes on that dot until the first dot of the test comes.' }));
+    if (r.calib.stepsOn) kids.push(el('p', { class: 'soft', text: 'Head steps, for the comparison: the head turn was ' + (s.turn ? 'usable' : 'not usable') + ', the nod was ' + (s.nod ? 'usable' : 'not usable') + ', the near step was ' + (s.near ? 'usable' : 'not usable') + '. A step is not usable when the movement was too small or the eyes left the dot.' }));
+    kids.push(el('p', { class: 'soft', text: r.anchor && r.anchor.ok && r.anchor.small ? 'Before the test the tracker was on the pulsing dot already, so it moved no look.' : r.anchor && r.anchor.ok ? 'The tracker set itself on the pulsing dot before the test: it moved each look ' + percent(Math.abs(r.anchor.x)) + ' percent of the width to the ' + (r.anchor.x < 0 ? 'left' : 'right') + ' and ' + percent(Math.abs(r.anchor.y)) + ' percent of the height ' + (r.anchor.y < 0 ? 'up' : 'down') + '. Without that, ' + r.raw.rows + ' of ' + r.raw.count + ' dots were in the right third of the height.' + (r.anchor.steady ? '' : ' Your looks at the pulsing dot were not steady, so this is less exact.') : 'The tracker could not set itself on the pulsing dot before the test: ' + ((r.anchor && r.anchor.why) || 'no answer') + '. Keep your eyes on that dot until the first dot of the test comes.' }));
     kids.push(el('h2', { text: 'Give the result to the person who asked you to test' }));
     kids.push(el('p', { class: 'soft', text: 'The result is plain text with numbers about the screen, the speed and the method. It holds no picture and nothing that tells one face from another.' }));
     copyBlock(r.text, 'Copy the result').forEach((k) => kids.push(k));
