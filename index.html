@@ -26,7 +26,7 @@
   <p class="soft" id="buildLine"></p>
 </div>
 <script>
-window.GeoVersion = {"number":"public page","commit":"367f37a","test":false};
+window.GeoVersion = {"number":"public page","commit":"408d333","test":false};
 window.GeoVersion.words = function () {
   const v = window.GeoVersion;
   return 'Version ' + v.number + (v.commit ? ' (' + v.commit + ')' : '');
@@ -960,7 +960,7 @@ window.GeoGazeTrial = (function () {
     size.value = kept.diagonal || '';
     size.addEventListener('input', () => { kept.diagonal = size.value; save(); });
     kids.push(el('div', { class: 'row' }, [size, el('span', { class: 'soft', text: 'Corner to corner, in inches, for example 6.1. With it the result is in centimetres too.' })]));
-    kids.push(el('div', { class: 'row' }, [button('Next: how it goes', () => showBrief(), 'main')]));
+    kids.push(el('div', { class: 'row' }, [button('Read the instructions', () => showBrief(), 'main')]));
     kids.push(closeRow());
     kids.push(keptRow(() => showCamera()));
     show('camera', kids);
@@ -980,7 +980,7 @@ window.GeoGazeTrial = (function () {
   function showBrief() {
     const touch = kept.mode === 'touch';
     const line = (cls, words) => { const d = dotParts(cls); d.querySelector('.core').style.transform = 'scale(' + (/look|again/.test(cls) ? 1 : 0.6) + ')'; return el('li', {}, [el('div', { class: 'demo', 'aria-hidden': 'true' }, [d]), el('div', {}, [el('p', { text: words })])]); };
-    const kids = [head('How it goes', 'Read this now. After you tap "Begin", the screen shows no words. Keep your eyes on the dark point in the middle of the dot, from the start to the end.')];
+    const kids = [head('Instructions', 'Read this now. After you tap "Begin", the screen shows no words. Keep your eyes on the dark point in the middle of the dot, from the start to the end.')];
     const list = el('ol', { class: 'steps' });
     list.appendChild(line(touch ? '' : 'look', touch ? '13 dots, one at a time. Look at the dot, touch it and hold it. Its middle fills with green. Then the next dot comes.' : '13 dots, one at a time. Do not touch. Only look at each dot until the next one comes.'));
     if (kept.steps) {
